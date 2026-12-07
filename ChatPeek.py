@@ -774,7 +774,72 @@ def parse_legacy_share(html: str, options: Optional[ExportOptions] = None) -> Ch
     return Chat(share_id=share_id, ai_model=model_slug, title=title, updated_at=updated_at, replies=replies)
 
 
+# --- Logged-out chatgpt.com shares (the "lightweight web" shell) ----------------
+#
+# Anonymous visitors no longer get the React Flight page. They get a smaller
+# shell whose only payload is a handful of JSON islands, and the conversation
+# is in __WEB_MOBILE_DATA__: one markdown string per message, with no reasoning,
+# tool or model-context parts for ExportOptions to reveal. The
+# octane-conversation-transcript island beside it is presentation state only:
+# its assistant rows carry an empty "markdown" and hydrate from
+# __WEB_MOBILE_DATA__, so it cannot stand in as a fallback.
+
+OCTANE_DATA_SCRIPT_ID = "__WEB_MOBILE_DATA__"
+
+
+def parse_octane_share(html: str, options: Optional[ExportOptions] = None) -> Chat:
+    payload: object = None
+    for attrs, text in _extract_scripts(html):
+        if attrs.get("id") == OCTANE_DATA_SCRIPT_ID:
+            payload = json.loads(text)
+            break
+    conversation = payload.get("conversation") if isinstance(payload, Mapping) else None
+    if not isinstance(conversation, Mapping):
+        raise ValueError("Octane share payload not found")
+    shared_source = conversation.get("sharedSource")
+    share_id_value = shared_source.get("id") if isinstance(shared_source, Mapping) else None
+    share_id = share_id_value if isinstance(share_id_value, str) else "shared"
+    title_value = conversation.get("title")
+    title = title_value if isinstance(title_value, str) else ""
+    shared_content = conversation.get("sharedContent")
+    created_raw = shared_content.get("originalCreatedAt") if isinstance(shared_content, Mapping) else None
+    # Milliseconds, like the other timestamps on the page.
+    updated_at: Optional[float] = float(created_raw) / 1000 if isinstance(created_raw, (int, float)) else None
+    messages_field = conversation.get("messages")
+    messages: List[Mapping[str, Any]] = (
+        [entry for entry in messages_field if isinstance(entry, Mapping)]
+        if isinstance(messages_field, list)
+        else []
+    )
+
+    replies: List[Reply] = []
+    for message in messages:
+        role = message.get("role")
+        if role == "system":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        reply_type = ReplyType(role) if role in ReplyType._value2member_map_ else ReplyType.AI
+        replies.append(
+            Reply(
+                author_name=author_name_for_role(role),
+                type=reply_type,
+                statement=strip_private_use(content),
+            )
+        )
+
+    return Chat(share_id=share_id, ai_model="", title=title, updated_at=updated_at, replies=replies)
+
+
 def parse_share_html(html: str, options: Optional[ExportOptions] = None) -> Chat:
+    # The logged-out shell has no Flight stream to key on, so its own island is
+    # checked first; a Flight page simply lacks it and falls through.
+    try:
+        return parse_octane_share(html, options)
+    except (ValueError, KeyError):
+        pass
+
     loader = extract_loader_payload(html)
     if loader is not None:
         decoded = decode_loader(loader)

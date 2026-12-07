@@ -41,6 +41,7 @@ from ChatPeek import (
     parse_claude_snapshot,
     parse_legacy_share,
     parse_modern_share,
+    parse_octane_share,
     parse_post_share,
     parse_share_html,
     sanitize_asset_filename,
@@ -65,6 +66,12 @@ CLAUDE_SHARE_URL = "https://claude.ai/share/3f2b9c1e-8d4a-4e6f-9b7c-1a2d3e4f5a6b
 # Captured once from a real public share (claude.ai/share/a848f926-...): plain
 # text turns stress-testing Markdown, code, Unicode and special characters.
 CLAUDE_LIVE_FIXTURE: Path = FIXTURES / "a848f926-95db-4fd2-83e6-d497d5f71b1b.json"
+# Hand-built to the schema of the page chatgpt.com serves logged-out visitors: one
+# __WEB_MOBILE_DATA__ JSON island holding the whole conversation, next to a
+# presentation-only transcript island whose assistant rows carry an empty
+# "markdown" and so must never be mistaken for the message text.
+OCTANE_FIXTURE: Path = FIXTURES / "octane-share-synthetic.html"
+OCTANE_SHARE_ID = "0c7a1e2f-5b4d-4c3b-9a8f-1e2d3c4b5a69"
 
 
 class ChatPeekModuleTests(unittest.TestCase):
@@ -1358,6 +1365,81 @@ class ChatSaveMarkdownTests(unittest.TestCase):
             # Non-downloadable asset should not create the images directory
             image_file = md_path.parent / "images" / "img.png"
             self.assertFalse(image_file.exists())
+
+
+class OctaneShareTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.html: str = OCTANE_FIXTURE.read_text(encoding="utf-8")
+
+    @staticmethod
+    def _island(conversation: Dict[str, Any]) -> str:
+        payload = json.dumps({"conversation": conversation})
+        return f'<script id="__WEB_MOBILE_DATA__" type="application/json">{payload}</script>'
+
+    def test_parse_octane_share_returns_chat(self) -> None:
+        chat = parse_octane_share(self.html)
+        self.assertEqual(chat.share_id, OCTANE_SHARE_ID)
+        self.assertEqual(chat.title, "Octane synthetic share")
+        # originalCreatedAt is in milliseconds; the payload has no model slug.
+        self.assertEqual(chat.updated_at, 1700000000.0)
+        self.assertEqual(chat.ai_model, "")
+        self.assertEqual(
+            [reply.type for reply in chat.replies],
+            [ReplyType.HUMAN, ReplyType.AI, ReplyType.HUMAN, ReplyType.AI],
+        )
+        self.assertEqual(
+            [reply.author_name for reply in chat.replies],
+            ["User", "Assistant", "User", "Assistant"],
+        )
+        self.assertEqual(chat.replies[0].statement, "How do I list files in Python?\n\n```python\n# hint\n```")
+        # Code blocks and tables arrive as plain markdown, verbatim.
+        self.assertIn("```python\nimport os\nprint(os.listdir('.'))\n```", chat.replies[1].statement)
+        self.assertIn("| Function | Returns |", chat.replies[1].statement)
+        self.assertTrue(all(reply.created_at is None and not reply.assets for reply in chat.replies))
+        markdown = chat.to_markdown()
+        self.assertIn("### User", markdown)
+        self.assertIn("### Assistant", markdown)
+        self.assertIn("| `os.listdir` | list of names |", markdown)
+
+    def test_parse_share_html_uses_octane_payload(self) -> None:
+        # Dispatch must pick __WEB_MOBILE_DATA__, not the transcript island,
+        # whose assistant "markdown" is empty.
+        chat = parse_share_html(self.html)
+        self.assertEqual(chat.share_id, OCTANE_SHARE_ID)
+        self.assertEqual(len(chat.replies), 4)
+        self.assertIn("Use `fs.readdir`", chat.replies[3].statement)
+
+    def test_parse_octane_share_raises_without_payload(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_octane_share("<html><body></body></html>")
+        # A Flight page has no __WEB_MOBILE_DATA__ island at all.
+        with self.assertRaises(ValueError):
+            parse_octane_share(SHARE_FIXTURE.read_text(encoding="utf-8"))
+
+    def test_parse_octane_share_tolerates_broken_island(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_octane_share('<script id="__WEB_MOBILE_DATA__" type="application/json">{not json</script>')
+        with self.assertRaises(ValueError):
+            parse_octane_share('<script id="__WEB_MOBILE_DATA__" type="application/json">[]</script>')
+        with self.assertRaises(ValueError):
+            parse_octane_share('<script id="__WEB_MOBILE_DATA__" type="application/json">{"other": 1}</script>')
+
+    def test_parse_octane_share_skips_unusable_messages(self) -> None:
+        messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": "hidden instructions", "id": "s"},
+            {"role": "user", "content": "   ", "id": "blank"},
+            {"role": "user", "content": {"parts": ["Flight-style content"]}, "id": "shape"},
+            {"role": "user", "content": "Inline\ue000note", "id": "pu"},
+            # Unknown roles are kept, attributed to the assistant.
+            {"role": "reviewer", "content": "Unknown role", "id": "r"},
+        ]
+        chat = parse_octane_share(self._island({"messages": messages}))
+        self.assertEqual(chat.share_id, "shared")
+        self.assertIsNone(chat.updated_at)
+        self.assertEqual(
+            [(reply.type, reply.author_name, reply.statement) for reply in chat.replies],
+            [(ReplyType.HUMAN, "User", "Inlinenote"), (ReplyType.AI, "Assistant", "Unknown role")],
+        )
 
 
 class ParseLegacyShareTests(unittest.TestCase):

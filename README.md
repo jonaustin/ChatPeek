@@ -7,7 +7,8 @@ Claude `claude.ai/share/...` links work the same way. Their page carries no conv
 ## Features
 
 - Single-request fetch with private-window style headers (no retry loop or backend probing)
-- React Flight parser for modern `chatgpt.com` shares with a legacy fallback for older `chat.openai.com` pages
+- Parser for the page `chatgpt.com` serves logged-out visitors (the "lightweight web" shell, whose whole conversation sits in one `__WEB_MOBILE_DATA__` JSON island). This is what an anonymous fetch receives today, so it is tried first.
+- React Flight parser for the signed-in `chatgpt.com` page, with a legacy fallback for older `chat.openai.com` pages
 - Claude share support: messages, artifacts (as source code), pasted and uploaded text attachments, with thinking and tool calls behind the same opt-in flags
 - Message normalisation that keeps Markdown tables, code blocks, thoughts, tool outputs, and attachment links
 - Markdown writer with optional asset download (`images/` and `attachments/` subfolders when needed)
@@ -48,7 +49,7 @@ print(markdown_path)
 
 ## Testing
 
-All behaviour is covered by unit tests. They replay saved fixtures under `fixtures/` (ChatGPT share HTML and Claude snapshot JSON, no live traffic), so they keep passing even after a share link expires. Run them with:
+All behaviour is covered by unit tests. They replay saved fixtures under `fixtures/` (ChatGPT share HTML and Claude snapshot JSON, no live traffic), so they keep passing even after a share link expires. The logged-out `chatgpt.com` shell is covered by a hand-built fixture, `octane-share-synthetic.html`, modelled on that page's schema. Run them with:
 
 ```bash
 python -m unittest ChatPeek_test.py
